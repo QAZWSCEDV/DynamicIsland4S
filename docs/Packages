@@ -6,11 +6,11 @@ Maintainer: QAZWSCEDV <33550336@wfls.com>
 Installed-Size: 76
 Depends: mobilesubstrate
 Filename: debs/com.pamplemouche.dynamicisland4s_1.2.0-nkx_iphoneos-arm.deb
-Size: 15630
-MD5sum: c901fbd10662706863340d2d0b76d483
-SHA1: a4f2514b60cc2bfacb5e70740101a45111e15a03
-SHA256: 8d3350943e21b6dcfe75b99211eb8902c291bc1679a8c2a92d163833378254c9
-SHA512: 81df693eb0860c1e68c748b2bf7c219c1e0169a57fcd3f2c57680b6fb8124d4dce6487f21aba77bd266118b714be7f5243ae10b10e04bb1f0374943a7c273f60
+Size: 15306
+MD5sum: 6f48ea853816676dcd94b644abdb56b8
+SHA1: 925ffdc8416c8d606c1e84baa600f42b22dd7e82
+SHA256: 33321ce08796070f37ef02f4a72da30eccf589a308540d89fe863fe081ebb39c
+SHA512: 85ead0ed17e3b8446071f01ee983ab4c0840739a83a9fc781e9121fb36008a66212caf27e4593b5141b11a0cb863677d9c25ee9a3489b653d6a083e769df11c3
 Description: Dynamic Island for iPhone 4S with iOS 6 left-time fix
 Name: DynamicIsland4S (NKX Left-Safe)
 Author: QAZWSCEDV <33550336@wfls.com>
@@ -23,11 +23,11 @@ Maintainer: pamplemouche
 Installed-Size: 56
 Depends: mobilesubstrate, firmware (>= 6.0), firmware (<< 8.0)
 Filename: debs/com.pamplemouche.lockscreen27_1.0.3_iphoneos-arm.deb
-Size: 4826
-MD5sum: 27358c417ec12161bb4054e6a509b38a
-SHA1: d4a9ec7d7e7f8236c6a88beb3263a7eef7d91320
-SHA256: 5eacc207e552fa951787e6d32a00e291e34c3ef99e6d461d93abd72960435cff
-SHA512: 636f1bbe1f796aa762e66acdb286f127de9003ee7cc570d66eb6b83652d59555f3d0295f7dec112e16638e7c90e5166277be292163ce51afed1b331fb6803279
+Size: 4822
+MD5sum: 9d454bf3b4cc49266eba5dd84b0e4285
+SHA1: c6a39e616cc3e17af2cec56ecba4ac528081b853
+SHA256: ee7fdac0538f5519472b3b0921280148de91a1ffb178e35fb3d627f734866eda
+SHA512: 8485438ee3bb2777c8f215a2648cde22b054a872e26fe3e15544a0c6c650a4b473f5634accdd5dcd9611a5160de0332b89f6608b95cb59b949eebe7a7b4a566f
 Description: Horloge lock screen moderne grande taille pour iPhone 4S iOS 6/7.
 Name: LockScreen27
 Author: pamplemouche
@@ -43,10 +43,10 @@ Installed-Size: 56
 Depends: mobilesubstrate, firmware (>= 6.0), firmware (<< 8.0)
 Filename: debs/com.pamplemouche.settings27_1.0.1_iphoneos-arm.deb
 Size: 3374
-MD5sum: 028ddbebb87bfff8a4b9402e57f63eb3
-SHA1: 4f377355d5bc5fe9027554fda5893cb9dbe334da
-SHA256: e32c6d9db2e82fac239f024720486299cc5f274df1b7733cfac8153e314a76b4
-SHA512: 9562ece081083d1c8887931100d1fd7d7153dcf6870307e6827036ae14030eac8bf94d6ffb68e2056361da20532559e71b05313053ea70122775d2b9a7edd861
+MD5sum: 75612311dd2d5665b5a2a954305f170e
+SHA1: dbb3901a3bc82082c9a6e8ecbda7f309315554f6
+SHA256: a8237e16ab2f80df1f7831efa26a88418ea040e8c22d34512d462b362613872b
+SHA512: 00da73674a57b88321cd43b8151e2cd032638e00cb81e2bd9f0d6ab7b89bab98651de1b783b14e0ca6f0326c492c0b45d96f1b82b79172b8a2534993a8b3b908
 Description: Restyle plat moderne des Reglages pour iPhone 4S iOS 6/7.
 Name: Settings27
 Author: pamplemouche
@@ -61,11 +61,11 @@ Maintainer: pamplemouche
 Installed-Size: 56
 Depends: mobilesubstrate, firmware (>= 6.0), firmware (<< 8.0)
 Filename: debs/com.pamplemouche.springboard27_1.0.1_iphoneos-arm.deb
-Size: 3682
-MD5sum: a906be9fdf5f01acbf9d8a04f526bf97
-SHA1: ecd1a005263305dbdd18a2f643a3d042facc53e3
-SHA256: c0c64bd415f4a225b25f9c3566d5b62a45cea34c9420bfbf3073db837b7ad794
-SHA512: aa8ce98707e536b3a6ca8ae4139dda6793ac347e754176715dee605d9656ca796d1635a1608f1b8274c6ead40db14171040565d7f0ec3c42f9bf0826beb6a478
+Size: 3684
+MD5sum: 4188ecc7356978e9ce52a6430b26da4a
+SHA1: b4834efc0de5cb0d1e377d6093db4196800b08a9
+SHA256: 4024789a958ae4178a2bf5603e06a843bbc0812e605e1c9b12d770b52f5aeb64
+SHA512: 9825cfabfb4d341f025040b158379262b78a5b6dd8a3010a48b6a03d23741da6c556f010ddaa30e9deee1eb6a0af0f2bae0b884927a764baf2f4baa13953754a
 Description: Dock translucide plat et labels propres pour iPhone 4S iOS 6/7.
 Name: SpringBoard27
 Author: pamplemouche
