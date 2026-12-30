@@ -3,38 +3,16 @@
 #import <MediaPlayer/MediaPlayer.h>
 #import <math.h>
 
-/*
- * DynamicIsland4S 1.1 (left-time safe fork)
- *
- * A deliberately small, legacy-safe Dynamic Island for the iPhone 4S:
- * armv7 only, iOS 6.1.3 / 7.1.2, 320x480 points, no iOS 8+ API.
- * Manual retain/release is used so the code does not depend on ARC
- * runtime behaviour in SpringBoard on iOS 6.
- *
- * The pill does not sit on screen permanently: it retracts into a mini
- * bubble peeking from the top edge. Swipe down from the bubble (or tap
- * it) to pull the island back out; swipe up on the pill to tuck it away.
- * Battery and media events pop it out briefly, then it retracts again.
- *
- * Home-screen layout: when the island is out, the icon grid's top inset
- * grows by the island's overlap (SBRootIconListView -topIconInset), so
- * the first row of apps slides down instead of hiding under the pill;
- * retracting into the bubble restores the stock layout.
- *
- * Cylinder compatibility: Cylinder animates icon views during
- * horizontal page scrolls. This tweak never transforms icon views and
- * its pan gesture only begins for vertical movement, so page swipes are
- * never intercepted; the top-inset hook only changes where the grid
- * starts, which composes with Cylinder's per-icon transforms.
- */
-
-/* Extra top inset applied to the home-screen icon grid (see the
- * SBRootIconListView hook at the bottom of this file). */
 static CGFloat diExtraTopInset = 0.0f;
-
-/* Left boundary of the current pill frame, used to keep status-bar
- * icons from sliding under the expanded island. */
 static CGFloat diPillLeftTarget = 112.0f;
+
+static BOOL diIsClass(UIView *v, NSString *name) {
+    Class c = NSClassFromString(name);
+    return c != Nil && [v isKindOfClass:c];
+}
+
+static void diLayoutStatusBar(UIView *foreground);
+static void diRelayoutAllStatusBars(void);
 
 typedef enum {
     DIStateBubble = 0,
@@ -48,8 +26,6 @@ typedef enum {
     DIModeManual
 } DIMode;
 
-/* Minimal private SpringBoard interfaces, resolved at runtime only.
- * Nothing here is linked against a private framework. */
 @protocol DISBMediaController <NSObject>
 - (BOOL)isPlaying;
 - (id)nowPlayingApplication;
@@ -117,21 +93,17 @@ typedef enum {
 
     switch (state) {
         case DIStateBubble:
-            /* Resting island: always the photo size. */
             pillWidth = 96.0f;
             pillHeight = 20.0f;
             y = [self topY];
             break;
         case DIStateCompact:
-            /* Mini animation: grows sideways only, leave left time room. */
             pillWidth = 140.0f;
             pillHeight = 20.0f;
             y = [self topY];
             break;
         case DIStateExpanded:
         default:
-            /* 176pt on 320-wide 4S: x=72..248, avoids time at x=6..70
-             * and right-side battery. */
             pillWidth = width - 144.0f;
             if (pillWidth > 200.0f) pillWidth = 200.0f;
             if (pillWidth < 160.0f) pillWidth = 160.0f;
@@ -163,7 +135,7 @@ typedef enum {
                                         18.0f, 24.0f);
     _batteryLabel.frame = CGRectMake(batteryX + 26.0f, 0.0f, 64.0f, height);
 
-    CGFloat btnSize = (height < 36.0f) ? 22.0f : 40.0f;
+    CGFloat btnSize = (height < 36.0f) ? 18.0f : 40.0f;
     _playPauseButton.frame = CGRectMake(width - btnSize - 10.0f,
                                         (height - btnSize) / 2.0f,
                                         btnSize, btnSize);
@@ -177,19 +149,20 @@ typedef enum {
     [self updateVisibility];
     if (_pillView != nil && !_dragging && !_pillView.hidden) {
         _pillView.frame = [self frameForState:_state];
+        diPillLeftTarget = _pillView.frame.origin.x;
         [self layoutPillContent];
     }
 }
 
 - (void)orientationChanged:(NSNotification *)notification {
     [self updateVisibility];
-    if (YES) {
-        [UIView animateWithDuration:0.3
-                         animations:^{
-                             _pillView.frame = [self frameForState:_state];
-                             [self layoutPillContent];
-                         }];
-    }
+    [UIView animateWithDuration:0.3
+                     animations:^{
+                         _pillView.frame = [self frameForState:_state];
+                         diPillLeftTarget = _pillView.frame.origin.x;
+                         [self layoutPillContent];
+                     }];
+    diRelayoutAllStatusBars();
 }
 
 - (void)setStatusBarHiddenFlag:(BOOL)hidden {
@@ -197,15 +170,12 @@ typedef enum {
     [self updateVisibility];
 }
 
-/* Noam wants the island always visible, including fullscreen
- * games and landscape. Never hide it; layoutSubviews recentres
- * it from current bounds on rotation. */
 - (void)updateVisibility {
     _pillView.hidden = NO;
     self.hidden = NO;
 }
 
-#pragma mark - Drawn icons (no emoji/font dependency on iOS 6)
+#pragma mark - Drawn icons
 
 + (UIImage *)playImage {
     static UIImage *image = nil;
@@ -578,6 +548,7 @@ typedef enum {
     CGFloat mediaAlpha = showMedia ? 1.0f : 0.0f;
 
     [self updateVisibility];
+    diRelayoutAllStatusBars();
 
     CGRect overshootFrame = targetFrame;
     if (state != DIStateBubble) {
@@ -785,148 +756,214 @@ static DIWindow *diWindow = nil;
 
 %end
 
-
-/* Native status bar layout. Move native time far left, delete
- * service ("Aucune SIM") width, pack signal/data/tethering icons
- * right after time, keep battery at right. The left icon cap
- * follows the current pill's left edge so icons never slide
- * underneath the expanded island. */
-static BOOL diIsClass(UIView *v, NSString *name) {
-    Class c = NSClassFromString(name);
-    return c != Nil && [v isKindOfClass:c];
-}
 static BOOL diLayingOutStatusBar = NO;
-static void diCollectStatusItems(UIView *root, UIView *v,
-    NSMutableArray *found, int depth) {
-    if (v == nil || depth > 4) return;
-    for (UIView *sub in [v subviews]) {
-        NSString *cls = NSStringFromClass([sub class]);
-        if ([cls hasPrefix:@"UIStatusBar"] &&
-            [cls hasSuffix:@"ItemView"])
-            [found addObject:sub];
-        else
-            diCollectStatusItems(root, sub, found, depth + 1);
+
+static void diCollectAllViews(UIView *view, NSMutableArray *found, int depth) {
+    if (view == nil || depth > 10) return;
+    for (UIView *sub in [view subviews]) {
+        [found addObject:sub];
+        diCollectAllViews(sub, found, depth + 1);
     }
 }
-static CGRect diFrameInForeground(UIView *foreground, UIView *v,
-    CGFloat x, CGFloat width) {
-    CGRect f = v.frame;
-    f.size.width = width;
-    if (f.size.height <= 0.0f || f.size.height > 20.0f)
-        f.size.height = 20.0f;
-    f.origin.x = x; f.origin.y = 0.0f;
-    if (v.superview != nil && v.superview != foreground)
-        f.origin = [foreground convertPoint:f.origin
-            toView:v.superview];
-    return f;
-}
+
 static void diLayoutStatusBar(UIView *foreground) {
     if (diLayingOutStatusBar) return;
+    if (foreground == nil) return;
+
     diLayingOutStatusBar = YES;
     @try {
-        if (foreground == nil) {
-            diLayingOutStatusBar = NO; return;
-        }
+        CGFloat width = foreground.bounds.size.width;
         CGFloat cap = diPillLeftTarget - 4.0f;
-        CGFloat maxCap = foreground.bounds.size.width > 340.0f
-            ? 188.0f : 108.0f;
+        CGFloat maxCap = width > 340.0f ? 188.0f : 108.0f;
         if (cap < 54.0f) cap = 54.0f;
         if (cap > maxCap) cap = maxCap;
 
-        NSMutableArray *items = [NSMutableArray array];
-        diCollectStatusItems(foreground, foreground, items, 0);
+        NSMutableArray *allViews = [NSMutableArray array];
+        diCollectAllViews(foreground, allViews, 0);
+
         NSMutableArray *timeViews = [NSMutableArray array];
         NSMutableArray *icons = [NSMutableArray array];
-        for (UIView *v in items) {
-            if (diIsClass(v, @"UIStatusBarServiceItemView")) {
-                v.hidden = YES; v.alpha = 0.0f;
-                v.frame = diFrameInForeground(foreground, v,
-                    0.0f, 0.0f);
-            } else if (diIsClass(v, @"UIStatusBarTimeItemView")) {
+
+        for (UIView *v in allViews) {
+            NSString *cls = NSStringFromClass([v class]);
+
+            if ([cls rangeOfString:@"ServiceItemView"].location != NSNotFound) {
+                v.hidden = YES;
+                v.alpha = 0.0f;
+                if (v.superview != nil) {
+                    v.frame = [foreground convertRect:CGRectMake(0, 0, 0, 0)
+                                               toView:v.superview];
+                } else {
+                    v.frame = CGRectMake(0, 0, 0, 0);
+                }
+                continue;
+            }
+
+            BOOL isTime = ([cls rangeOfString:@"TimeItemView"].location != NSNotFound ||
+                           [cls rangeOfString:@"TimeItem"].location != NSNotFound ||
+                           diIsClass(v, @"UIStatusBarTimeItemView"));
+            if (isTime) {
                 [timeViews addObject:v];
-            } else if (diIsClass(v, @"UIStatusBarSignalStrengthItemView") ||
-                       diIsClass(v, @"UIStatusBarDataNetworkItemView") ||
-                       diIsClass(v, @"UIStatusBarTetheringItemView") ||
-                       diIsClass(v, @"UIStatusBarBluetoothItemView") ||
-                       diIsClass(v, @"UIStatusBarLocationItemView") ||
-                       diIsClass(v, @"UIStatusBarAirPlayItemView") ||
-                       diIsClass(v, @"UIStatusBarRotationLockItemView")) {
-                if (!v.hidden && v.frame.size.width > 0.0f)
+                continue;
+            }
+
+            if ([cls rangeOfString:@"SignalStrengthItemView"].location != NSNotFound ||
+                [cls rangeOfString:@"DataNetworkItemView"].location != NSNotFound ||
+                [cls rangeOfString:@"TetheringItemView"].location != NSNotFound ||
+                [cls rangeOfString:@"BluetoothItemView"].location != NSNotFound ||
+                [cls rangeOfString:@"LocationItemView"].location != NSNotFound ||
+                [cls rangeOfString:@"AirPlayItemView"].location != NSNotFound ||
+                [cls rangeOfString:@"RotationLockItemView"].location != NSNotFound) {
+                if (!v.hidden && v.frame.size.width > 0.0f) {
                     [icons addObject:v];
+                }
             }
         }
+
+        if ([timeViews count] == 0) {
+            @try {
+                id t = [foreground valueForKey:@"_timeItemView"];
+                if ([t isKindOfClass:[UIView class]]) [timeViews addObject:t];
+            } @catch (NSException *e) {}
+            @try {
+                id t = [foreground valueForKey:@"_timeView"];
+                if ([t isKindOfClass:[UIView class]]) [timeViews addObject:t];
+            } @catch (NSException *e) {}
+        }
+
+        UIView *primaryTime = nil;
         if ([timeViews count] > 0) {
-            UIView *timeView = [timeViews objectAtIndex:0];
-            for (UIView *tv in timeViews) {
-                CGFloat w = tv.frame.size.width;
-                if (w < 44.0f) w = 44.0f;
-                if (w > 64.0f) w = 64.0f;
-                tv.hidden = NO; tv.alpha = 1.0f;
-                tv.clipsToBounds = NO;
-                tv.frame = diFrameInForeground(foreground, tv, 6.0f, w);
-                UIView *anc = tv.superview;
-                while (anc != nil && anc != foreground) {
-                    anc.hidden = NO; anc.alpha = 1.0f;
-                    anc.clipsToBounds = NO;
-                    anc = anc.superview;
-                }
-                if (tv.superview != nil)
-                    [tv.superview bringSubviewToFront:tv];
-                [tv setNeedsDisplay];
-            }
-            CGFloat tw = timeView.frame.size.width;
+            primaryTime = [timeViews objectAtIndex:0];
+        }
+
+        for (UIView *tv in timeViews) {
+            CGFloat tw = tv.frame.size.width;
             if (tw < 44.0f) tw = 44.0f;
             if (tw > 64.0f) tw = 64.0f;
-            CGFloat x = 6.0f + tw + 4.0f;
-            NSArray *sorted = [icons sortedArrayUsingComparator:
-                ^NSComparisonResult(UIView *a, UIView *b) {
-                    if (a.frame.origin.x < b.frame.origin.x)
-                        return NSOrderedAscending;
-                    if (a.frame.origin.x > b.frame.origin.x)
-                        return NSOrderedDescending;
-                    return NSOrderedSame;
-                }];
-            for (UIView *v in sorted) {
-                CGFloat w = v.frame.size.width;
-                if (x + w > cap) { v.hidden = YES; continue; }
-                v.hidden = NO; v.alpha = 1.0f;
-                v.frame = diFrameInForeground(foreground, v, x, w);
-                x += w + 3.0f;
+            CGFloat th = tv.frame.size.height;
+            if (th <= 0.0f || th > 20.0f) th = 20.0f;
+
+            tv.hidden = NO;
+            tv.alpha = 1.0f;
+            tv.clipsToBounds = NO;
+
+            UIView *superv = tv.superview;
+            if (superv != nil) {
+                CGRect target = [foreground convertRect:CGRectMake(6.0f, 0.0f, tw, th)
+                                                   toView:superv];
+                tv.frame = target;
+            } else {
+                tv.frame = CGRectMake(6.0f, 0.0f, tw, th);
             }
+
+            UIView *anc = tv.superview;
+            while (anc != nil && anc != foreground) {
+                anc.hidden = NO;
+                anc.alpha = 1.0f;
+                anc.clipsToBounds = NO;
+                anc = anc.superview;
+            }
+            if (tv.superview != nil) {
+                [tv.superview bringSubviewToFront:tv];
+            }
+            [tv setNeedsDisplay];
+        }
+
+        CGFloat timeWidth = 44.0f;
+        if (primaryTime != nil) {
+            timeWidth = primaryTime.frame.size.width;
+            if (timeWidth < 44.0f) timeWidth = 44.0f;
+            if (timeWidth > 64.0f) timeWidth = 64.0f;
+        }
+
+        CGFloat x = 6.0f + timeWidth + 4.0f;
+
+        NSArray *sortedIcons = [icons sortedArrayUsingComparator:
+            ^NSComparisonResult(UIView *a, UIView *b) {
+                if (a.frame.origin.x < b.frame.origin.x) return NSOrderedAscending;
+                if (a.frame.origin.x > b.frame.origin.x) return NSOrderedDescending;
+                return NSOrderedSame;
+            }];
+
+        for (UIView *v in sortedIcons) {
+            CGFloat w = v.frame.size.width;
+            CGFloat h = v.frame.size.height;
+            if (h <= 0.0f || h > 20.0f) h = 20.0f;
+            if (x + w > cap) {
+                v.hidden = YES;
+                continue;
+            }
+            v.hidden = NO;
+            v.alpha = 1.0f;
+            UIView *superv = v.superview;
+            if (superv != nil) {
+                v.frame = [foreground convertRect:CGRectMake(x, 0.0f, w, h)
+                                           toView:superv];
+            } else {
+                v.frame = CGRectMake(x, 0.0f, w, h);
+            }
+            x += w + 3.0f;
         }
     } @catch (NSException *e) {}
     diLayingOutStatusBar = NO;
 }
 
+static void diFindAndLayoutStatusBars(UIView *view) {
+    if (view == nil) return;
+    if (diIsClass(view, @"UIStatusBarForegroundView")) {
+        diLayoutStatusBar(view);
+    }
+    for (UIView *sub in [view subviews]) {
+        diFindAndLayoutStatusBars(sub);
+    }
+}
+
+static void diRelayoutAllStatusBars(void) {
+    for (UIWindow *window in [[UIApplication sharedApplication] windows]) {
+        diFindAndLayoutStatusBars(window);
+    }
+}
+
 @interface UIStatusBarForegroundView : UIView
 @end
+
 %hook UIStatusBarForegroundView
+
 - (void)layoutSubviews {
     %orig;
     diLayoutStatusBar(self);
 }
+
 %end
 
 @interface UIStatusBarTimeItemView : UIView
 @end
+
 %hook UIStatusBarTimeItemView
-- (void)setHidden:(BOOL)hidden { %orig(NO); }
-- (void)setAlpha:(CGFloat)alpha { %orig(1.0f); }
+
+- (void)setHidden:(BOOL)hidden {
+    %orig(NO);
+}
+
+- (void)setAlpha:(CGFloat)alpha {
+    %orig(1.0f);
+}
+
 - (void)layoutSubviews {
     %orig;
     @try {
         UIView *anc = self.superview;
-        while (anc != nil &&
-               !diIsClass(anc, @"UIStatusBarForegroundView"))
+        while (anc != nil && !diIsClass(anc, @"UIStatusBarForegroundView")) {
             anc = anc.superview;
-        if (anc != nil) diLayoutStatusBar(anc);
+        }
+        if (anc != nil) {
+            diLayoutStatusBar(anc);
+        }
     } @catch (NSException *e) {}
 }
+
 %end
 
-/* Push the home-screen icon grid down while the island is out, so the
- * first row of apps is never covered by the pill. Only the grid origin
- * moves; icon views themselves are untouched (Cylinder-safe). */
 %hook SBRootIconListView
 
 - (float)topIconInset {
