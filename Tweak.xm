@@ -801,7 +801,9 @@ static void diLayoutStatusBar(UIView *foreground) {
 
             BOOL isTime = ([cls rangeOfString:@"TimeItemView"].location != NSNotFound ||
                            [cls rangeOfString:@"TimeItem"].location != NSNotFound ||
-                           diIsClass(v, @"UIStatusBarTimeItemView"));
+                           [cls rangeOfString:@"TimeView"].location != NSNotFound ||
+                           diIsClass(v, @"UIStatusBarTimeItemView") ||
+                           diIsClass(v, @"SBStatusBarTimeView"));
             if (isTime) {
                 [timeViews addObject:v];
                 continue;
@@ -960,6 +962,52 @@ static void diRelayoutAllStatusBars(void) {
             diLayoutStatusBar(anc);
         }
     } @catch (NSException *e) {}
+}
+
+%end
+
+/* iOS 6 SpringBoard 主屏幕专用的状态栏时间视图 */
+@interface SBStatusBarTimeView : UIView
+- (void)tile;
+@end
+
+%hook SBStatusBarTimeView
+
+- (void)tile {
+    %orig;
+    @try {
+        CGRect frame = self.frame;
+        frame.origin.x = 6.0f;
+        self.frame = frame;
+        self.hidden = NO;
+        self.alpha = 1.0f;
+    } @catch (NSException *e) {}
+}
+
+- (void)layoutSubviews {
+    %orig;
+    @try {
+        CGRect frame = self.frame;
+        if (fabsf(frame.origin.x - 6.0f) > 0.5f) {
+            frame.origin.x = 6.0f;
+            self.frame = frame;
+        }
+        self.hidden = NO;
+        self.alpha = 1.0f;
+    } @catch (NSException *e) {}
+}
+
+%end
+
+/* 让 SpringBoard 状态栏容器重新走布局，避免系统把时间复位到中间 */
+@interface SBStatusBar : UIView
+@end
+
+%hook SBStatusBar
+
+- (void)layoutSubviews {
+    %orig;
+    diRelayoutAllStatusBars();
 }
 
 %end
