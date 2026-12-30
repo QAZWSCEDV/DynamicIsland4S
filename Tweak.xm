@@ -4,7 +4,7 @@
 #import <math.h>
 
 /*
- * DynamicIsland4S 1.1
+ * DynamicIsland4S 1.1 (left-time safe fork)
  *
  * A deliberately small, legacy-safe Dynamic Island for the iPhone 4S:
  * armv7 only, iOS 6.1.3 / 7.1.2, 320x480 points, no iOS 8+ API.
@@ -31,6 +31,10 @@
 /* Extra top inset applied to the home-screen icon grid (see the
  * SBRootIconListView hook at the bottom of this file). */
 static CGFloat diExtraTopInset = 0.0f;
+
+/* Left boundary of the current pill frame, used to keep status-bar
+ * icons from sliding under the expanded island. */
+static CGFloat diPillLeftTarget = 112.0f;
 
 typedef enum {
     DIStateBubble = 0,
@@ -91,12 +95,6 @@ typedef enum {
 
 #pragma mark - Dynamic layout
 
-/* Everything is derived from the current bounds, so the island adapts
- * when the screen size or orientation changes instead of assuming a
- * fixed 320pt-wide portrait layout. CGRectGetWidth/CGRectContainsPoint
- * are external CoreGraphics symbols in the 7.1 SDK and CoreGraphics is
- * not linked here, so the geometry is computed directly. */
-
 - (CGFloat)screenWidth {
     CGFloat width = self.bounds.size.width;
     return width > 0.0f ? width : 320.0f;
@@ -108,7 +106,6 @@ typedef enum {
     if (statusBarHeight <= 0.0f || statusBarHeight > 40.0f) {
         statusBarHeight = 20.0f;
     }
-    /* Sit inside the status bar band, nudged down 2pt like a real island. */
     return statusBarHeight > 20.0f ? 2.0f : 1.0f;
 }
 
@@ -126,18 +123,18 @@ typedef enum {
             y = [self topY];
             break;
         case DIStateCompact:
-            /* Mini animation: grows sideways only. */
-            pillWidth = 168.0f;
+            /* Mini animation: grows sideways only, leave left time room. */
+            pillWidth = 140.0f;
             pillHeight = 20.0f;
             y = [self topY];
             break;
         case DIStateExpanded:
         default:
-            /* 260pt on the 4S, narrower on a narrower screen, capped so
-             * it never touches the edges. */
-            pillWidth = width - 60.0f;
-            if (pillWidth > 260.0f) pillWidth = 260.0f;
-            if (pillWidth < 200.0f) pillWidth = 200.0f;
+            /* 176pt on 320-wide 4S: x=72..248, avoids time at x=6..70
+             * and right-side battery. */
+            pillWidth = width - 144.0f;
+            if (pillWidth > 200.0f) pillWidth = 200.0f;
+            if (pillWidth < 160.0f) pillWidth = 160.0f;
             pillHeight = 52.0f;
             y = [self topY];
             break;
@@ -155,14 +152,10 @@ typedef enum {
     }
 }
 
-/* Lay the expanded content out against the pill's current size, so a
- * narrower/wider island still centres the battery readout and keeps the
- * play/pause button pinned to the trailing edge. */
 - (void)layoutPillContent {
     CGRect bounds = _pillView.bounds;
     CGFloat width = bounds.size.width;
     CGFloat height = bounds.size.height;
-
 
     CGFloat batteryGroupWidth = 18.0f + 8.0f + 64.0f;
     CGFloat batteryX = (width - batteryGroupWidth) / 2.0f;
@@ -170,10 +163,13 @@ typedef enum {
                                         18.0f, 24.0f);
     _batteryLabel.frame = CGRectMake(batteryX + 26.0f, 0.0f, 64.0f, height);
 
-    _playPauseButton.frame = CGRectMake(width - 54.0f, (height - 40.0f) / 2.0f,
-                                        40.0f, 40.0f);
+    CGFloat btnSize = (height < 36.0f) ? 22.0f : 40.0f;
+    _playPauseButton.frame = CGRectMake(width - btnSize - 10.0f,
+                                        (height - btnSize) / 2.0f,
+                                        btnSize, btnSize);
+    _playPauseButton.layer.cornerRadius = btnSize / 2.0f;
     _titleLabel.frame = CGRectMake(18.0f, 4.0f,
-                                   width - 54.0f - 26.0f, height - 8.0f);
+                                   width - btnSize - 26.0f, height - 8.0f);
 }
 
 - (void)layoutSubviews {
@@ -296,10 +292,9 @@ typedef enum {
     _dragging = NO;
 
     _pillView = [[UIView alloc] initWithFrame:[self frameForState:DIStateBubble]];
+    diPillLeftTarget = _pillView.frame.origin.x;
     _pillView.backgroundColor = [UIColor blackColor];
     _pillView.layer.cornerRadius = [self cornerRadiusForState:DIStateBubble];
-    /* Visible outline: the black pill must detach from the black
-     * bezel/frame of the phone, like Apple's island edge highlight. */
     _pillView.layer.borderWidth = 1.0f;
     _pillView.layer.borderColor = [[UIColor colorWithWhite:1.0f alpha:0.38f] CGColor];
     _pillView.layer.shadowColor = [[UIColor blackColor] CGColor];
@@ -308,7 +303,6 @@ typedef enum {
     _pillView.layer.shadowOffset = CGSizeMake(0.0f, 2.0f);
     _pillView.userInteractionEnabled = YES;
     [self addSubview:_pillView];
-
 
     _batteryIconView = [[UIImageView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, 0.0f, 0.0f)];
     _batteryIconView.image = [[self class] boltImage];
@@ -356,7 +350,6 @@ typedef enum {
                    name:UIApplicationDidChangeStatusBarOrientationNotification
                  object:nil];
 
-    /* Battery: UIDevice only reports state/level once monitoring is on. */
     [UIDevice currentDevice].batteryMonitoringEnabled = YES;
     [center addObserver:self
                selector:@selector(batteryStateChanged:)
@@ -367,9 +360,6 @@ typedef enum {
                    name:UIDeviceBatteryLevelDidChangeNotification
                  object:nil];
 
-    /* Media: iPodMusicPlayer is the iOS 6/7 API (systemMusicPlayer is iOS 8+).
-     * SBMediaNowPlayingChangedNotification additionally covers third-party
-     * audio apps through SpringBoard itself. */
     _musicPlayer = [[MPMusicPlayerController iPodMusicPlayer] retain];
     [center addObserver:self
                selector:@selector(mediaNotification:)
@@ -408,10 +398,6 @@ typedef enum {
 
 #pragma mark - Touch handling
 
-/* The window covers the whole screen for positioning, but only the pill
- * (plus a slightly larger grab area around the retracted bubble, so the
- * swipe-down is easy to catch) may swallow touches; everything else
- * falls through to SpringBoard and the frontmost app. */
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
     if (_pillView == nil || _pillView.hidden || self.hidden) {
         return NO;
@@ -434,14 +420,11 @@ typedef enum {
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
        shouldReceiveTouch:(UITouch *)touch {
-    /* A tap on the play/pause button must not also toggle the pill. */
     return ![touch.view isDescendantOfView:_playPauseButton];
 }
 
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
     if ([gestureRecognizer isKindOfClass:[UIPanGestureRecognizer class]]) {
-        /* Vertical pulls only. A horizontal swipe is a home-screen page
-         * change — Cylinder's territory — and must pass untouched. */
         CGPoint translation =
             [(UIPanGestureRecognizer *)gestureRecognizer translationInView:_pillView];
         return fabsf(translation.y) > fabsf(translation.x);
@@ -454,8 +437,6 @@ typedef enum {
         return;
     }
     [self updateMediaContent];
-    /* Empty island is not tappable: no media, no action.
-     * Battery mini only appears on a real plug event. */
     if (!_hasMedia) return;
     [self cancelAutoHideTimer];
     if (_state == DIStateExpanded) {
@@ -475,7 +456,6 @@ typedef enum {
         _dragging = YES;
         [self cancelAutoHideTimer];
     } else if (recognizer.state == UIGestureRecognizerStateChanged) {
-        /* The pill follows the finger, clamped to a short travel. */
         CGRect frame = [self frameForState:_state];
         CGFloat offset = translation.y;
         if (offset > 44.0f) offset = 44.0f;
@@ -494,13 +474,11 @@ typedef enum {
                 [self setState:DIStateExpanded mode:DIModeMedia];
                 [self scheduleAutoHideAfter:6.0];
             } else {
-                /* Nothing on the island: swipe does nothing. */
                 [self setState:DIStateBubble mode:_mode];
             }
         } else if (pushedUp && _state != DIStateBubble) {
             [self retractToBubble];
         } else {
-            /* Not enough travel: spring back to the current state. */
             [self setState:_state mode:_mode];
             if (_state != DIStateBubble) {
                 [self scheduleAutoHideAfter:4.0];
@@ -530,8 +508,6 @@ typedef enum {
     [self cancelAutoHideTimer];
     if (_mode == DIModeBattery && _isPlaying && _hasMedia &&
         _state == DIStateCompact) {
-        /* Charging transient over, music still playing: show media
-         * briefly, then retract. */
         [self setState:DIStateCompact mode:DIModeMedia];
         [self scheduleAutoHideAfter:4.0];
     } else {
@@ -544,9 +520,6 @@ typedef enum {
     [self setState:DIStateBubble mode:_mode];
 }
 
-/* Extra top inset the icon grid needs so apps do not slide under the
- * island: the expanded pill reaches ~54pt, the status bar covers 20pt,
- * so the grid moves down by the difference. The bubble overlaps nothing. */
 - (CGFloat)extraTopInsetForState:(DIState)state {
     switch (state) {
         case DIStateExpanded: return 36.0f;
@@ -599,15 +572,13 @@ typedef enum {
     _playPauseButton.enabled = showMedia;
 
     CGRect targetFrame = [self frameForState:state];
+    diPillLeftTarget = targetFrame.origin.x;
     CGFloat targetRadius = [self cornerRadiusForState:state];
     CGFloat batteryAlpha = showBattery ? 1.0f : 0.0f;
     CGFloat mediaAlpha = showMedia ? 1.0f : 0.0f;
 
     [self updateVisibility];
 
-    /* Apple-like spring: fast ease-out with a slight overshoot,
-     * then settle. iOS 6 has no spring API, so overshoot the frame
-     * by 4% first, then land on the exact target. */
     CGRect overshootFrame = targetFrame;
     if (state != DIStateBubble) {
         CGFloat dw = targetFrame.size.width * 0.04f;
@@ -713,9 +684,6 @@ typedef enum {
         appIdentifier = [app bundleIdentifier];
     }
 
-    /* The iPodMusicPlayer title is only authoritative when the Music app
-     * is the now-playing app; otherwise it may be a stale last track while
-     * a third-party app is playing. */
     BOOL musicApp = (app == nil ||
                      [appIdentifier isEqualToString:@"com.apple.Music"] ||
                      [appIdentifier isEqualToString:@"com.apple.mobileipod"]);
@@ -753,21 +721,15 @@ typedef enum {
 
     if (_isPlaying && _hasMedia) {
         if (_mode == DIModeBattery && _state == DIStateCompact) {
-            /* Let the 3-second charging transient finish; its timer
-             * hands the pill back to media. */
             return;
         }
         if (_mode == DIModeManual && _state == DIStateExpanded) {
-            /* Already open by hand: just refresh the content. */
             [self setState:DIStateExpanded mode:DIModeManual];
             return;
         }
-        /* Playback started or track changed: pop out, then retract. */
         [self setState:DIStateCompact mode:DIModeMedia];
         [self scheduleAutoHideAfter:4.0];
     } else if (wasPlaying && _mode == DIModeMedia) {
-        /* Playback paused/stopped: keep the button reachable briefly,
-         * then retract into the bubble. */
         [self setState:DIStateCompact mode:DIModeMedia];
         [self scheduleAutoHideAfter:3.0];
     }
@@ -787,7 +749,6 @@ typedef enum {
         [_musicPlayer play];
     }
 
-    /* Optimistic icon flip; the media notifications reconcile it. */
     _isPlaying = !_isPlaying;
     [_playPauseButton setImage:(_isPlaying ? [[self class] pauseImage]
                                            : [[self class] playImage])
@@ -810,8 +771,6 @@ static DIWindow *diWindow = nil;
 
 - (void)applicationDidFinishLaunching:(id)application {
     %orig;
-    /* Loaded in every UIKit process for the status-bar layout;
-       the island window itself is SpringBoard-only. */
     if (![[[NSProcessInfo processInfo] processName]
             isEqualToString:@"SpringBoard"])
         return;
@@ -827,11 +786,11 @@ static DIWindow *diWindow = nil;
 %end
 
 
-/* Native status bar layout (iOS 7.1.2 classes verified against
- * libstatusbar / runtime headers): UIStatusBarForegroundView holds
- * UIStatusBarItemView subclasses. Move native time far left, delete
+/* Native status bar layout. Move native time far left, delete
  * service ("Aucune SIM") width, pack signal/data/tethering icons
- * right after time, keep battery at right. Pill rest x=112..208. */
+ * right after time, keep battery at right. The left icon cap
+ * follows the current pill's left edge so icons never slide
+ * underneath the expanded island. */
 static BOOL diIsClass(UIView *v, NSString *name) {
     Class c = NSClassFromString(name);
     return c != Nil && [v isKindOfClass:c];
@@ -868,11 +827,12 @@ static void diLayoutStatusBar(UIView *foreground) {
         if (foreground == nil) {
             diLayingOutStatusBar = NO; return;
         }
-        /* Landscape foreground is 480 wide: pill recentres to
-           x=192..288, left block may use up to x=188. Portrait
-           cap stays 108 (pill x=112). */
-        CGFloat cap = foreground.bounds.size.width > 340.0f
+        CGFloat cap = diPillLeftTarget - 4.0f;
+        CGFloat maxCap = foreground.bounds.size.width > 340.0f
             ? 188.0f : 108.0f;
+        if (cap < 54.0f) cap = 54.0f;
+        if (cap > maxCap) cap = maxCap;
+
         NSMutableArray *items = [NSMutableArray array];
         diCollectStatusItems(foreground, foreground, items, 0);
         NSMutableArray *timeViews = [NSMutableArray array];
@@ -897,11 +857,6 @@ static void diLayoutStatusBar(UIView *foreground) {
         }
         if ([timeViews count] > 0) {
             UIView *timeView = [timeViews objectAtIndex:0];
-            /* SpringBoard can carry several time items (home,
-               lock, NC); forcing only the last left the visible
-               one centred under the pill. Force every one, plus
-               ancestors: a hidden/clipping ancestor in SpringBoard
-               made the clock vanish while apps were fine. */
             for (UIView *tv in timeViews) {
                 CGFloat w = tv.frame.size.width;
                 if (w < 44.0f) w = 44.0f;
@@ -919,8 +874,6 @@ static void diLayoutStatusBar(UIView *foreground) {
                     [tv.superview bringSubviewToFront:tv];
                 [tv setNeedsDisplay];
             }
-            /* Keep real width, floor 44 so HH:mm never clips,
-               never hidden, never transparent. */
             CGFloat tw = timeView.frame.size.width;
             if (tw < 44.0f) tw = 44.0f;
             if (tw > 64.0f) tw = 64.0f;
@@ -954,8 +907,6 @@ static void diLayoutStatusBar(UIView *foreground) {
 }
 %end
 
-/* The native clock must never be hidden by the system layout in
-   SpringBoard (it was, while apps were fine). */
 @interface UIStatusBarTimeItemView : UIView
 @end
 %hook UIStatusBarTimeItemView
