@@ -5,8 +5,22 @@
 #import <objc/runtime.h>
 
 /*
- * DynamicIsland4S 1.2 (Left-Time Safe Fork)
+ * DynamicIsland4S 1.2.1 (Left-Time Safe Fork, Fixed)
  * 保留原版全部功能，修复 iOS 6 主屏幕状态栏时间被常驻药丸遮挡的问题。
+ *
+ * 1.2.1 修复清单：
+ *   [FIX-1] UIStatusBarTimeItemView 的 setHidden/setAlpha 改为条件式，
+ *           只在状态栏祖先链整体可见时强制显示，不再破坏系统隐藏逻辑。
+ *   [FIX-2] updateVisibility 接入 _statusBarHidden；监听状态栏 frame 变化。
+ *   [FIX-3] pillPanned: Expanded 状态下拉 → 收起为 Compact。
+ *   [FIX-4] 电池图标按 pill 高度自适应缩放 + clipsToBounds + aspectFit，
+ *           修复 Compact(20pt) 下 24pt 图标溢出。
+ *   [FIX-5] gestureRecognizerShouldBegin 改用 velocity 判定方向。
+ *   [FIX-6] 清理冗余：diCollectStatusItems 去掉未用的 root 参数；
+ *           diSetTimeTextRectX 去掉无意义的 NULL 判断；
+ *           状态栏 frame 无变化时不赋值，避免布局抖动；
+ *           accessibilityLabel 改为英文；
+ *           SpringBoard hook 去掉重复的 windowLevel 设置。
  */
 
 static CGFloat diExtraTopInset = 0.0f;
@@ -17,14 +31,30 @@ static BOOL diIsClass(UIView *v, NSString *name) {
     return c != Nil && [v isKindOfClass:c];
 }
 
-/* 安全设置 SBStatusBarTimeView 的 _textRect.x，不依赖 MSHookIvar 猜空指针 */
+/* 安全设置 SBStatusBarTimeView 的 _textRect.x */
 static void diSetTimeTextRectX(UIView *view, CGFloat x) {
     if (view == nil) return;
     Ivar ivar = class_getInstanceVariable([view class], "_textRect");
     if (ivar == NULL) return;
     CGRect *rect = (CGRect *)((char *)view + ivar_getOffset(ivar));
-    if (rect != NULL) {
-        rect->origin.x = x;
+    rect->origin.x = x;
+}
+
+/* [FIX-1] 检查视图的所有祖先（不含自身）是否都可见 */
+static BOOL diAncestorsVisible(UIView *view) {
+    UIView *cur = view.superview;
+    while (cur != nil) {
+        if (cur.hidden || cur.alpha < 0.01f) return NO;
+        cur = cur.superview;
+    }
+    return YES;
+}
+
+/* [FIX-6] 只有 frame 真正变化时才赋值，避免触发无意义的布局循环 */
+static void diSetFrameIfNeeded(UIView *v, CGRect newFrame) {
+    if (v == nil) return;
+    if (!CGRectEqualToRect(v.frame, newFrame)) {
+        v.frame = newFrame;
     }
 }
 
@@ -118,7 +148,6 @@ typedef enum {
             break;
         case DIStateExpanded:
         default:
-            /* 320 宽时 176pt，居中 x=72..248，避开左侧时间与右侧电池 */
             pillWidth = width - 144.0f;
             if (pillWidth > 200.0f) pillWidth = 200.0f;
             if (pillWidth < 160.0f) pillWidth = 160.0f;
@@ -144,11 +173,19 @@ typedef enum {
     CGFloat width = bounds.size.width;
     CGFloat height = bounds.size.height;
 
-    CGFloat batteryGroupWidth = 18.0f + 8.0f + 64.0f;
+    // [FIX-4] 电池图标按 pill 高度自适应缩放，避免 Compact(20pt) 时 24pt 图标溢出
+    CGFloat iconHeight = height - 4.0f;
+    if (iconHeight > 24.0f) iconHeight = 24.0f;
+    if (iconHeight < 12.0f) iconHeight = 12.0f;
+    CGFloat iconWidth = iconHeight * 18.0f / 24.0f;   // 保持 18:24 比例
+
+    CGFloat labelWidth = (height < 30.0f) ? 56.0f : 64.0f;
+    CGFloat batteryGroupWidth = iconWidth + 8.0f + labelWidth;
     CGFloat batteryX = (width - batteryGroupWidth) / 2.0f;
-    _batteryIconView.frame = CGRectMake(batteryX, (height - 24.0f) / 2.0f,
-                                        18.0f, 24.0f);
-    _batteryLabel.frame = CGRectMake(batteryX + 26.0f, 0.0f, 64.0f, height);
+    _batteryIconView.frame = CGRectMake(batteryX, (height - iconHeight) / 2.0f,
+                                        iconWidth, iconHeight);
+    _batteryLabel.frame = CGRectMake(batteryX + iconWidth + 8.0f, 0.0f,
+                                     labelWidth, height);
 
     CGFloat btnSize = (height < 36.0f) ? 18.0f : 40.0f;
     _playPauseButton.frame = CGRectMake(width - btnSize - 10.0f,
@@ -179,14 +216,23 @@ typedef enum {
                      }];
 }
 
+/* [FIX-2] 状态栏 frame 变化时同步隐藏标志 */
+- (void)statusBarFrameChanged:(NSNotification *)notification {
+    BOOL hidden = [UIApplication sharedApplication].statusBarHidden;
+    [self setStatusBarHiddenFlag:hidden];
+}
+
 - (void)setStatusBarHiddenFlag:(BOOL)hidden {
+    if (_statusBarHidden == hidden) return;
     _statusBarHidden = hidden;
     [self updateVisibility];
 }
 
+/* [FIX-2] updateVisibility 接入 _statusBarHidden */
 - (void)updateVisibility {
-    _pillView.hidden = NO;
-    self.hidden = NO;
+    BOOL visible = !_statusBarHidden;
+    _pillView.hidden = !visible;
+    self.hidden = !visible;
 }
 
 #pragma mark - Drawn icons
@@ -266,14 +312,13 @@ typedef enum {
     self.backgroundColor = [UIColor clearColor];
     self.opaque = NO;
     self.userInteractionEnabled = YES;
-    self.autoresizingMask = UIViewAutoresizingFlexibleWidth |
-                            UIViewAutoresizingFlexibleHeight;
     _state = DIStateBubble;
     _mode = DIModeManual;
     _isPlaying = NO;
     _hasMedia = NO;
     _isCharging = NO;
     _dragging = NO;
+    _statusBarHidden = [UIApplication sharedApplication].statusBarHidden;
 
     _pillView = [[UIView alloc] initWithFrame:[self frameForState:DIStateBubble]];
     diPillLeftTarget = _pillView.frame.origin.x;
@@ -285,11 +330,13 @@ typedef enum {
     _pillView.layer.shadowOpacity = 0.45f;
     _pillView.layer.shadowRadius = 8.0f;
     _pillView.layer.shadowOffset = CGSizeMake(0.0f, 2.0f);
+    _pillView.clipsToBounds = YES;   // [FIX-4] 防止内容溢出 pill 边界
     _pillView.userInteractionEnabled = YES;
     [self addSubview:_pillView];
 
     _batteryIconView = [[UIImageView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, 0.0f, 0.0f)];
     _batteryIconView.image = [[self class] boltImage];
+    _batteryIconView.contentMode = UIViewContentModeScaleAspectFit;   // [FIX-4]
     _batteryIconView.alpha = 0.0f;
     [_pillView addSubview:_batteryIconView];
 
@@ -308,7 +355,7 @@ typedef enum {
     _playPauseButton.layer.masksToBounds = YES;
     _playPauseButton.alpha = 0.0f;
     _playPauseButton.enabled = NO;
-    _playPauseButton.accessibilityLabel = @"Lecture / pause";
+    _playPauseButton.accessibilityLabel = @"Play / Pause";   // [FIX-6]
     [_playPauseButton setImage:[[self class] playImage] forState:UIControlStateNormal];
     [_playPauseButton addTarget:self
                          action:@selector(playPauseTapped:)
@@ -333,6 +380,10 @@ typedef enum {
                selector:@selector(orientationChanged:)
                    name:UIApplicationDidChangeStatusBarOrientationNotification
                  object:nil];
+    [center addObserver:self
+               selector:@selector(statusBarFrameChanged:)
+                   name:UIApplicationDidChangeStatusBarFrameNotification
+                 object:nil];   // [FIX-2]
 
     [UIDevice currentDevice].batteryMonitoringEnabled = YES;
     [center addObserver:self
@@ -407,11 +458,15 @@ typedef enum {
     return ![touch.view isDescendantOfView:_playPauseButton];
 }
 
+/* [FIX-5] 用 velocity 判定方向；velocity 过小（手势刚起步）时放行，交给 changed 处理 */
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
     if ([gestureRecognizer isKindOfClass:[UIPanGestureRecognizer class]]) {
-        CGPoint translation =
-            [(UIPanGestureRecognizer *)gestureRecognizer translationInView:_pillView];
-        return fabsf(translation.y) > fabsf(translation.x);
+        CGPoint velocity =
+            [(UIPanGestureRecognizer *)gestureRecognizer velocityInView:_pillView];
+        if (fabsf(velocity.x) < 50.0f && fabsf(velocity.y) < 50.0f) {
+            return YES;
+        }
+        return fabsf(velocity.y) > fabsf(velocity.x);
     }
     return YES;
 }
@@ -452,13 +507,21 @@ typedef enum {
         BOOL pulledDown = translation.y > 24.0f || velocity.y > 350.0f;
         BOOL pushedUp = translation.y < -24.0f || velocity.y < -350.0f;
 
-        if (pulledDown && _state != DIStateExpanded) {
-            [self updateMediaContent];
-            if (_hasMedia) {
-                [self setState:DIStateExpanded mode:DIModeMedia];
-                [self scheduleAutoHideAfter:6.0];
+        // [FIX-3] 分别处理各状态下的下拉行为
+        if (pulledDown) {
+            if (_state == DIStateExpanded) {
+                // Expanded 下拉 → 收起到 Compact
+                [self setState:DIStateCompact mode:DIModeMedia];
+                [self scheduleAutoHideAfter:4.0];
             } else {
-                [self setState:DIStateBubble mode:_mode];
+                // Bubble / Compact 下拉 → 尝试展开
+                [self updateMediaContent];
+                if (_hasMedia) {
+                    [self setState:DIStateExpanded mode:DIModeMedia];
+                    [self scheduleAutoHideAfter:6.0];
+                } else {
+                    [self setState:_state mode:_mode];
+                }
             }
         } else if (pushedUp && _state != DIStateBubble) {
             [self retractToBubble];
@@ -762,7 +825,7 @@ static DIWindow *diWindow = nil;
     if (diWindow == nil) {
         diWindow = [[DIWindow alloc] initWithFrame:[[UIScreen mainScreen] bounds]];
     }
-    diWindow.windowLevel = UIWindowLevelStatusBar + 1;
+    // [FIX-6] windowLevel 已在 initWithFrame 中设置，避免重复
     diWindow.hidden = NO;
     [diWindow updateVisibility];
 }
@@ -775,8 +838,8 @@ static DIWindow *diWindow = nil;
 
 static BOOL diLayingOutStatusBar = NO;
 
-static void diCollectStatusItems(UIView *root, UIView *v,
-    NSMutableArray *found, int depth) {
+/* [FIX-6] 去掉未使用的 root 参数 */
+static void diCollectStatusItems(UIView *v, NSMutableArray *found, int depth) {
     if (v == nil || depth > 6) return;
     for (UIView *sub in [v subviews]) {
         NSString *cls = NSStringFromClass([sub class]);
@@ -787,7 +850,7 @@ static void diCollectStatusItems(UIView *root, UIView *v,
         if (isItem || isSBTime)
             [found addObject:sub];
         else
-            diCollectStatusItems(root, sub, found, depth + 1);
+            diCollectStatusItems(sub, found, depth + 1);
     }
 }
 
@@ -816,15 +879,14 @@ static void diLayoutStatusBar(UIView *foreground) {
         if (cap > maxCap) cap = maxCap;
 
         NSMutableArray *items = [NSMutableArray array];
-        diCollectStatusItems(foreground, foreground, items, 0);
+        diCollectStatusItems(foreground, items, 0);
         NSMutableArray *timeViews = [NSMutableArray array];
         NSMutableArray *icons = [NSMutableArray array];
         for (UIView *v in items) {
             NSString *cls = NSStringFromClass([v class]);
             if (diIsClass(v, @"UIStatusBarServiceItemView")) {
                 v.hidden = YES; v.alpha = 0.0f;
-                v.frame = diFrameInForeground(foreground, v,
-                    0.0f, 0.0f);
+                diSetFrameIfNeeded(v, diFrameInForeground(foreground, v, 0.0f, 0.0f));
             } else if (diIsClass(v, @"UIStatusBarTimeItemView") ||
                        diIsClass(v, @"SBStatusBarTimeView") ||
                        [cls rangeOfString:@"TimeView"].location != NSNotFound) {
@@ -848,7 +910,7 @@ static void diLayoutStatusBar(UIView *foreground) {
                 if (w > 64.0f) w = 64.0f;
                 tv.hidden = NO; tv.alpha = 1.0f;
                 tv.clipsToBounds = NO;
-                tv.frame = diFrameInForeground(foreground, tv, 6.0f, w);
+                diSetFrameIfNeeded(tv, diFrameInForeground(foreground, tv, 6.0f, w));
                 UIView *anc = tv.superview;
                 while (anc != nil && anc != foreground) {
                     anc.hidden = NO; anc.alpha = 1.0f;
@@ -884,7 +946,7 @@ static void diLayoutStatusBar(UIView *foreground) {
                 CGFloat w = v.frame.size.width;
                 if (x + w > cap) { v.hidden = YES; continue; }
                 v.hidden = NO; v.alpha = 1.0f;
-                v.frame = diFrameInForeground(foreground, v, x, w);
+                diSetFrameIfNeeded(v, diFrameInForeground(foreground, v, x, w));
                 x += w + 3.0f;
             }
         }
@@ -901,7 +963,6 @@ static void diLayoutStatusBar(UIView *foreground) {
 }
 %end
 
-/* 主屏幕/锁屏的 SBStatusBar，处理 SBStatusBarTimeView */
 @interface SBStatusBar : UIView
 @end
 %hook SBStatusBar
@@ -911,7 +972,6 @@ static void diLayoutStatusBar(UIView *foreground) {
 }
 %end
 
-/* 主屏幕时间视图：直接修改 _textRect.x，确保画在左侧 */
 @interface SBStatusBarTimeView : UIView
 @end
 %hook SBStatusBarTimeView
@@ -931,8 +991,21 @@ static void diLayoutStatusBar(UIView *foreground) {
 @interface UIStatusBarTimeItemView : UIView
 @end
 %hook UIStatusBarTimeItemView
-- (void)setHidden:(BOOL)hidden { %orig(NO); }
-- (void)setAlpha:(CGFloat)alpha { %orig(1.0f); }
+/* [FIX-1] 条件式强制显示：
+ * 仅当祖先链整体可见（状态栏本身未被隐藏）时，阻止系统单独隐藏/透明化时间项。
+ * 当整个状态栏被系统隐藏（全屏视频、锁屏过渡等）时，尊重系统请求。 */
+- (void)setHidden:(BOOL)hidden {
+    if (hidden && diAncestorsVisible(self)) {
+        hidden = NO;
+    }
+    %orig(hidden);
+}
+- (void)setAlpha:(CGFloat)alpha {
+    if (alpha < 0.01f && diAncestorsVisible(self)) {
+        alpha = 1.0f;
+    }
+    %orig(alpha);
+}
 - (void)layoutSubviews {
     %orig;
     @try {
